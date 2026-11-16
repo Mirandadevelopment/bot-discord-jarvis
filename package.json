@@ -12,8 +12,8 @@
     "website": "cd website && npm run dev",
     "install-all": "npm install && cd website && npm install",
     "typecheck:website": "npm --prefix website run check",
-    "lint": "echo \"lint not configured yet\" && exit 0",
-    "test": "echo \"test not configured yet\" && exit 0",
+    "lint": "node scripts/lint.js",
+    "test": "npm --prefix website test",
     "qa": "npm run typecheck:website && npm run lint && npm run test"
   },
   "keywords": [
@@ -32,7 +32,7 @@
   "dependencies": {
     "@discordjs/voice": "^0.16.0",
     "axios": "^1.13.2",
-    "better-sqlite3": "^11.10.0",
+    "better-sqlite3": "^12.11.1",
     "discord-html-transcripts": "^3.2.0",
     "discord.js": "^14.18.0",
     "dotenv": "^16.5.0",
@@ -46,7 +46,7 @@
     "nodemon": "^3.0.2"
   },
   "engines": {
-    "node": ">=18.0.0"
+    "node": ">=20.0.0"
   },
   "description-integrated": "Bot Discord + Website de Licenças integrados. Use 'npm start' para iniciar ambos juntos."
 }

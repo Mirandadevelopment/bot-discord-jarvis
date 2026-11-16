@@ -52,7 +52,7 @@ async function main() {
     console.log(`\n${colors.bright}Modo: ${isDev ? 'DESENVOLVIMENTO' : 'PRODUÇÃO'}${colors.reset}\n`);
 
     // Validar variáveis obrigatórias
-    const required = ['TOKEN', 'GUILD_ID'];
+    const required = ['TOKEN'];
     const missing = required.filter(key => !process.env[key]);
 
     if (missing.length > 0) {
@@ -60,10 +60,14 @@ async function main() {
       log('LAUNCHER', 'Configure em .env e tente novamente', colors.yellow);
       process.exit(1);
     }
+    if (!process.env.GUILD_ID) {
+      log('LAUNCHER', 'GUILD_ID não informado; os comandos serão registrados globalmente.', colors.yellow);
+    }
 
     // Iniciar Bot Discord
     log('LAUNCHER', 'Iniciando Bot Discord...', colors.blue);
     
+    let websiteProcess = null;
     const botProcess = spawn('node', ['src/index.js'], {
       cwd: __dirname,
       stdio: 'inherit',
@@ -72,7 +76,8 @@ async function main() {
 
     botProcess.on('error', (error) => {
       log('BOT', `Falha ao iniciar: ${error.message}`, colors.red);
-      process.exit(1);
+      websiteProcess?.kill();
+      process.exitCode = 1;
     });
 
     botProcess.on('exit', (code) => {
@@ -107,7 +112,7 @@ async function main() {
     }
     
     const npmCmd = process.platform === 'win32' ? 'npm.cmd' : 'npm';
-    const websiteProcess = spawn(npmCmd, ['run', isDev ? 'dev' : 'start'], {
+    websiteProcess = spawn(npmCmd, ['run', isDev ? 'dev' : 'start'], {
       cwd: websiteDir,
       stdio: 'inherit',
       env: { ...process.env, NODE_ENV: isDev ? 'development' : 'production' },
@@ -115,7 +120,8 @@ async function main() {
 
     websiteProcess.on('error', (error) => {
       log('WEBSITE', `Falha ao iniciar: ${error.message}`, colors.red);
-      process.exit(1);
+      botProcess.kill();
+      process.exitCode = 1;
     });
 
     websiteProcess.on('exit', (code) => {
@@ -132,19 +138,18 @@ async function main() {
     console.log(`\n${colors.yellow}Pressione Ctrl+C para parar todos os serviços${colors.reset}\n`);
 
     // Tratamento de encerramento gracioso
-    process.on('SIGINT', () => {
+    let shuttingDown = false;
+    const shutdown = () => {
+      if (shuttingDown) return;
+      shuttingDown = true;
       log('LAUNCHER', 'Encerrando serviços...', colors.yellow);
       botProcess.kill();
       websiteProcess.kill();
       setTimeout(() => process.exit(0), 1000);
-    });
+    };
 
-    process.on('SIGTERM', () => {
-      log('LAUNCHER', 'Encerrando serviços...', colors.yellow);
-      botProcess.kill();
-      websiteProcess.kill();
-      setTimeout(() => process.exit(0), 1000);
-    });
+    process.on('SIGINT', shutdown);
+    process.on('SIGTERM', shutdown);
 
   } catch (error) {
     log('LAUNCHER', `Erro fatal: ${error.message}`, colors.red);

@@ -22,7 +22,9 @@ test('Arquivo .env', () => {
     if (!fs.existsSync('.env')) throw new Error('Arquivo .env não encontrado!');
     const content = fs.readFileSync('.env', 'utf8');
     if (!content.includes('TOKEN=')) throw new Error('TOKEN do bot não configurado no .env');
-    if (!content.includes('DATABASE_URL=')) throw new Error('DATABASE_URL do MySQL não configurada no .env');
+    if (!content.includes('DATABASE_URL=')) {
+        console.log('⚠️ DATABASE_URL não configurada; recursos do website/ licenças ficarão desativados.');
+    }
 });
 
 // 2. Verificar node_modules
