@@ -2,6 +2,7 @@ const { SlashCommandBuilder, PermissionFlagsBits, ChannelType, EmbedBuilder } = 
 const { getTicketByChannel, getTicketConfig } = require("../../utils/database");
 const { errorEmbed, successEmbed } = require("../../utils/embeds");
 const logger = require('../../utils/system-logs');
+const { hasCapability } = require('../../utils/permissionService');
 // Importa TODAS as funções de ação do handler principal, incluindo as novas funções
 const { 
     handleTicketClose, 
@@ -15,6 +16,7 @@ module.exports = {
         .setName('ticket-action')
         .setDescription('Comandos de staff para gerenciar o ticket atual')
         .setDMPermission(false)
+        .setDefaultMemberPermissions(null)
         .addSubcommand(subcommand =>
             subcommand
                 .setName('add')
@@ -62,7 +64,7 @@ module.exports = {
 
         // 2. Verifica se o usuário tem permissão (configurações do ticket)
         const config = getTicketConfig(interaction.guildId);
-        if (!config || !config.staff_role_id || !interaction.member.roles.cache.has(config.staff_role_id)) {
+if (!config || !hasCapability(interaction.member, 'support')) {
             return interaction.editReply({
                 embeds: [errorEmbed('Permissão Negada', 'Você não tem o cargo de staff configurado para gerenciar tickets.')],
             });

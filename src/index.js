@@ -213,11 +213,6 @@ async function initialize() {
     updatePresence();
     setInterval(updatePresence, 60000);
     
-    // IA Jarvis: Evolução e Aprendizado
-    const learningModule = require('./utils/learningModule');
-    learningModule.evolve(client);
-    setInterval(() => learningModule.evolve(client), 24 * 60 * 60 * 1000); // Evolução diária
-
     startFiveMUpdateLoop(client);
     startPanelUpdaterLoop(client);
     startStaffPanelUpdaterLoop(client);

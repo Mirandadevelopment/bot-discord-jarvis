@@ -15,6 +15,7 @@ const {
     createTicket, 
     getTicketByChannel, 
     closeTicket,
+    getUserTickets,
     getTicketRating,
     saveTicketRating,
     claimTicket,
@@ -23,6 +24,7 @@ const {
 const { errorEmbed, successEmbed } = require('../utils/embeds');
 const logger = require('../utils/system-logs');
 const { createTranscript } = require('discord-html-transcripts'); 
+const { getCapabilityRoles, hasCapability } = require('../utils/permissionService');
 
 /**
  * Encontra a categoria de ticket pelo valor (name em minúsculas com _).
@@ -85,15 +87,20 @@ async function handleTicketOpen(interaction, client, categoryValue, isAI = false
         });
     }
 
-    const userTickets = client.tickets.get(interaction.user.id);
-    if (userTickets && userTickets.size > 0) {
-        const firstTicketChannelId = userTickets.keys().next().value;
-        return await interaction.editReply({
-            embeds: [errorEmbed('Ticket Já Aberto', `Você já possui um ticket ativo: <#${firstTicketChannelId}>. Feche-o antes de abrir um novo.`)],
-        });
-    }
-
     try {
+        const [existingTicket] = getUserTickets(interaction.guildId, interaction.user.id);
+        if (existingTicket) {
+            const existingChannel = await interaction.guild.channels.fetch(existingTicket.channel_id).catch(() => null);
+            if (existingChannel) {
+                return await interaction.editReply({
+                    embeds: [errorEmbed('Ticket Já Aberto', `Você já possui um ticket ativo: ${existingChannel}. Feche-o antes de abrir um novo.`)],
+                });
+            }
+
+            closeTicket(existingTicket.channel_id, client.user.id);
+        }
+
+        const supportRoles = getCapabilityRoles(interaction.guildId, 'support');
         const channel = await interaction.guild.channels.create({
             name: `${category.name.toLowerCase().replace(/\s/g, '-')}-${interaction.user.username.replace(/[^a-z0-9]/gi, '').toLowerCase()}`,
             type: ChannelType.GuildText,
@@ -101,24 +108,27 @@ async function handleTicketOpen(interaction, client, categoryValue, isAI = false
             permissionOverwrites: [
                 { id: interaction.guild.id, deny: [PermissionFlagsBits.ViewChannel] },
                 { id: interaction.user.id, allow: [PermissionFlagsBits.ViewChannel, PermissionFlagsBits.SendMessages] },
-                { id: config.staff_role_id, allow: [PermissionFlagsBits.ViewChannel, PermissionFlagsBits.SendMessages] },
+                ...supportRoles.map(roleId => ({
+                    id: roleId,
+                    allow: [
+                        PermissionFlagsBits.ViewChannel,
+                        PermissionFlagsBits.SendMessages,
+                        PermissionFlagsBits.ReadMessageHistory
+                    ]
+                })),
                 { id: client.user.id, allow: [PermissionFlagsBits.ViewChannel, PermissionFlagsBits.SendMessages, PermissionFlagsBits.ManageChannels, PermissionFlagsBits.ReadMessageHistory] },
             ],
         });
 
         const ticketId = createTicket(interaction.guildId, channel.id, interaction.user.id, category.name);
         
-        // Adiciona o ticket à coleção de tickets abertos
-        if (client.tickets instanceof Map) {
-            client.tickets.set(interaction.user.id, new Map([[channel.id, { id: ticketId, user_id: interaction.user.id, category: category.name }]]));
-        }
-
         const initialEmbed = new EmbedBuilder()
             .setTitle(`${category.emoji} Ticket: ${category.name}`)
             .setDescription(
                 `Bem-vindo(a) ao seu ticket, ${interaction.user}!\n\n` +
                 `**Assunto:** ${category.description}\n\n` +
                 `Aguarde, nossa equipe Staff (<@&${config.staff_role_id}>) será notificada e atenderá você em breve.\n` +
+                `O assistente de IA pode oferecer orientações iniciais. Mensagens podem ser processadas pela OpenAI; não envie senhas, tokens ou dados de pagamento.\n` +
                 `Para fechar, use o botão "🔒 Fechar Ticket".`
             )
             .setColor(0x3498db)
@@ -196,7 +206,7 @@ async function handleTicketClose(interaction, client) {
     }
 
     const config = getTicketConfig(interaction.guildId);
-    const isStaff = config && config.staff_role_id && interaction.member.roles.cache.has(config.staff_role_id);
+    const isStaff = hasCapability(interaction.member, 'support');
     const isCreator = ticket.user_id === interaction.user.id;
     
     if (!isCreator && !isStaff) {
@@ -301,17 +311,13 @@ async function handleTicketCloseConfirm(interaction, client) {
         
         closeTicket(interaction.channelId, interaction.user.id);
         
-        // IA: Analisa o encerramento para aprendizado
-        const { getActiveAIConversation } = require('../utils/database');
         const learningModule = require('../utils/learningModule');
-        const conversation = getActiveAIConversation(interaction.guildId, ticket.user_id);
-        if (conversation) {
-            learningModule.analyzeConversation(conversation.id);
-        }
-
-        if (client.tickets instanceof Map && client.tickets.has(ticket.user_id)) {
-            client.tickets.delete(ticket.user_id);
-        }
+        void learningModule.captureTicketLearning(interaction.channel, {
+            ...ticket,
+            guild_id: interaction.guildId
+        }).catch(error => {
+            logger.consoleLog('warning', `Não foi possível gerar sugestão de FAQ para ticket #${ticket.id}: ${error.message}`);
+        });
 
         const closedByStaff = config && config.staff_role_id && interaction.member.roles.cache.has(config.staff_role_id);
         const claimedByStaff = ticket.claimed_by;
@@ -360,7 +366,7 @@ async function handleTicketClaim(interaction, client) {
         });
     }
     
-    if (!config || !config.staff_role_id || !interaction.member.roles.cache.has(config.staff_role_id)) {
+    if (!config || !hasCapability(interaction.member, 'support')) {
         return await interaction.editReply({
             embeds: [errorEmbed('Acesso Negado', 'Você não tem permissão para assumir este ticket.')],
             ephemeral: true

@@ -1,12 +1,7 @@
-const { 
-    getTopCategories, 
-    saveAILearningData, 
-    getDatabase, 
-    getAIKnowledge, 
-    saveAIKnowledge, 
-    addPendingLearning 
-} = require('./database');
+const { getTopCategories } = require('./database');
 const logger = require('./system-logs');
+const { proposeFaqFromTicket } = require('./aiService');
+const { getCapabilityRoles, hasCapability } = require('./permissionService');
 
 /**
  * Módulo de Aprendizado Local da IA (Estilo Jarvis)
@@ -17,63 +12,22 @@ class LearningModule {
         this.patterns = [];
     }
 
-    /**
-     * Analisa uma conversa encerrada para extrair conhecimento
-     */
-    async analyzeConversation(conversationId) {
-        const db = getDatabase();
-        const conversation = db.prepare('SELECT * FROM ai_conversations WHERE id = ?').get(conversationId);
-        
-        if (!conversation) return;
+    async captureTicketLearning(channel, ticket) {
+        const messages = await channel.messages.fetch({ limit: 50 });
+        const supportRoleIds = getCapabilityRoles(channel.guild.id, 'support');
+        const transcript = formatTicketMessages(messages, ticket.user_id, supportRoleIds, hasCapability);
+        if (!transcript || !transcript.includes('SUPORTE:')) return null;
 
-        try {
-            const history = JSON.parse(conversation.history || '[]');
-            const state = JSON.parse(conversation.current_state || '{}');
-            
-            // Extração simples de palavras-chave baseada na escolha e histórico
-            const keywords = this.extractKeywords(history);
-            
-            saveAILearningData({
-                guild_id: conversation.guild_id,
-                conversation_id: conversation.id,
-                category_chosen: state.choice || 'Desconhecido',
-                keywords_extracted: keywords.join(', '),
-                resolution_status: state.step === 'completed' ? 'resolved' : 'abandoned'
-            });
-
-            // IA: Se houver termos novos com alta frequência, adiciona ao aprendizado pendente
-            keywords.forEach(term => {
-                const existing = getAIKnowledge(term);
-                if (!existing) {
-                    addPendingLearning(term, state.choice);
-                }
-            });
-
-            logger.consoleLog('info', `IA aprendeu com a conversa #${conversationId}. Categoria: ${state.choice}`);
-        } catch (error) {
-            logger.consoleLog('error', `Erro ao analisar conversa para aprendizado: ${error.message}`);
-        }
-    }
-
-    /**
-     * Extrai palavras-chave de um histórico de mensagens (simulação de NLP local)
-     */
-    extractKeywords(history) {
-        const commonWords = ['o', 'a', 'os', 'as', 'de', 'do', 'da', 'em', 'um', 'uma', 'que', 'com', 'para', 'eu', 'queria', 'como', 'fazer'];
-        const text = history.map(h => h.content).join(' ').toLowerCase();
-        const words = text.split(/\W+/);
-        
-        const counts = {};
-        words.forEach(word => {
-            if (word.length > 3 && !commonWords.includes(word)) {
-                counts[word] = (counts[word] || 0) + 1;
-            }
+        const suggestion = await proposeFaqFromTicket({
+            guildId: ticket.guild_id || channel.guildId,
+            ticketId: ticket.id,
+            category: ticket.category,
+            transcript
         });
-
-        return Object.entries(counts)
-            .sort((a, b) => b[1] - a[1])
-            .slice(0, 5)
-            .map(entry => entry[0]);
+        if (suggestion) {
+            logger.consoleLog('info', `Sugestão de FAQ criada a partir do ticket #${ticket.id}; aguarda revisão da equipe.`);
+        }
+        return suggestion;
     }
 
     /**
@@ -89,13 +43,28 @@ class LearningModule {
      * No futuro, isso poderia ler arquivos de log ou FAQs externos
      */
     async evolve(client) {
-        logger.consoleLog('info', 'IA Jarvis iniciando processo de evolução diária...');
-        
-        // Exemplo: Analisar quais tickets demoram mais para serem fechados
-        // e sugerir melhorias no fluxo (lógica interna)
-        
-        logger.consoleLog('success', 'Evolução concluída. Base de conhecimento local atualizada.');
+        logger.consoleLog('info', 'A memória da IA é atualizada por sugestões de FAQ revisadas pela equipe.');
     }
 }
 
-module.exports = new LearningModule();
+function formatTicketMessages(messages, customerId, supportRoleIds = [], checkCapability = null) {
+    return [...messages.values()]
+        .sort((left, right) => left.createdTimestamp - right.createdTimestamp)
+        .filter(message => !message.author.bot && message.content?.trim())
+        .slice(-35)
+        .map(message => {
+            const isSupport = message.author.id !== customerId &&
+                (checkCapability
+                    ? checkCapability(message.member, 'support')
+                        : message.member?.roles?.cache?.some(role => supportRoleIds.includes(role.id)));
+            const speaker = isSupport ? 'SUPORTE' : 'CLIENTE';
+            const content = message.content.replace(/<@!?\d+>/g, '[usuário]').slice(0, 600);
+            return `${speaker}: ${content}`;
+        })
+        .join('\n')
+        .slice(-9000);
+}
+
+const learningModule = new LearningModule();
+learningModule.formatTicketMessages = formatTicketMessages;
+module.exports = learningModule;

@@ -1,159 +1,70 @@
-const { 
-    EmbedBuilder, 
-    ActionRowBuilder, 
-    ButtonBuilder, 
-    ButtonStyle,
-    PermissionFlagsBits,
-    ChannelType
-} = require('discord.js');
-const { 
-    createAIConversation, 
-    getActiveAIConversation, 
-    updateAIConversation, 
-    closeAIConversation,
+const {
+    createAIConversation,
+    getActiveAIConversation,
+    updateAIConversation,
     getTicketCategories,
-    getTicketConfig,
     getWhitelistConfig,
     saveAILearningData,
-    getTopCategories
+    getTopCategories,
+    getRecentMemories,
+    trackUserIdentity,
+    getAIKnowledge,
+    addRecentMemory,
+    toggleUserVoice
 } = require('../utils/database');
-const { errorEmbed, successEmbed } = require('../utils/embeds');
-const logger = require('../utils/system-logs');
+const { errorEmbed } = require('../utils/embeds');
+const { createWelcomeEmbed, createWelcomeComponents } = require('./conversationPresentation');
 
-/**
- * Inicia ou recupera uma conversa com a IA
- */
-async function handleAIStart(interaction, client) {
+async function handleAIStart(interaction) {
     await interaction.deferReply({ ephemeral: true });
 
     let conversation = getActiveAIConversation(interaction.guildId, interaction.user.id);
-    
     if (!conversation) {
-        const conversationId = createAIConversation(interaction.guildId, interaction.user.id);
-        conversation = { id: conversationId, guild_id: interaction.guildId, user_id: interaction.user.id, current_state: JSON.stringify({ step: 'welcome' }) };
+        const id = createAIConversation(interaction.guildId, interaction.user.id);
+        conversation = {
+            id,
+            current_state: JSON.stringify({ step: 'welcome' })
+        };
     }
 
-    const state = JSON.parse(conversation.current_state);
+    const state = typeof conversation.current_state === 'string'
+        ? JSON.parse(conversation.current_state)
+        : conversation.current_state;
 
-    // IA: Rastreia identidade e mudanças de nome
-    const { getRecentMemories, addRecentMemory, trackUserIdentity } = require('../utils/database');
-    const identity = trackUserIdentity(interaction.user.id, interaction.guildId, interaction.member.displayName);
-    
-    const memories = getRecentMemories(interaction.user.id, interaction.guildId, 1);
-    let personalTouch = "";
-
-    if (identity.changed) {
-        personalTouch = `\n\nQue bom ver você novamente, **${identity.current}**! Notei que você mudou seu nome, antes eu o conhecia como **${identity.previous}**. Ficou excelente, combina muito com você!`;
-    } else if (!identity.is_new) {
-        personalTouch = `\n\nQue bom ver você novamente, **${identity.current}**! É um prazer atendê-lo mais uma vez.`;
-    }
-
-    if (memories.length > 0) {
-        personalTouch += `\nDa última vez que nos falamos, estávamos tratando de: *${memories[0].interaction_type}*.`;
-    }
-    
-    // Se já estiver em um fluxo, avisa o usuário
-    if (state.step !== 'welcome') {
-        return await interaction.editReply({
-            embeds: [errorEmbed('Atendimento em Curso', 'Você já possui um atendimento iniciado. Por favor, siga as instruções no canal correspondente.')]
+    if (state?.step !== 'welcome') {
+        return interaction.editReply({
+            embeds: [errorEmbed(
+                'Atendimento em Curso',
+                'Você já possui um atendimento iniciado. Por favor, siga as instruções no canal correspondente.'
+            )]
         });
     }
 
-    // Apresenta as boas-vindas e opções
-    await sendWelcomeMessage(interaction, client, conversation.id);
+    await sendWelcomeMessage(interaction, conversation.id);
 }
 
-/**
- * Envia a mensagem de boas-vindas com botões de categoria
- */
-async function sendWelcomeMessage(interaction, client, conversationId) {
-    const categories = getTicketCategories(interaction.guildId);
-    const topCategories = getTopCategories(interaction.guildId, 3);
-    
-    // IA: Busca saudações personalizadas na Base de Conhecimento (HeidiSQL)
-    const { getAIKnowledge } = require('../utils/database');
-    const helpKnowledge = getAIKnowledge('ajuda');
-    const welcomeText = helpKnowledge ? helpKnowledge.response_data : 'Estou aqui para unificar e facilitar o seu atendimento. Como posso ajudar você hoje?';
-
-    // IA: Recupera o toque pessoal gerado no handleAIStart (passado via contexto se necessário, ou recalculado)
-    const { trackUserIdentity, getRecentMemories } = require('../utils/database');
-    const identity = trackUserIdentity(interaction.user.id, interaction.guildId, interaction.member.displayName);
-    const memories = getRecentMemories(interaction.user.id, interaction.guildId, 1);
-    
-    let personalGreeting = `Olá, **${identity.current}**!`;
-    if (identity.changed) {
-        personalGreeting += `\nNotei sua mudança de nome (anteriormente **${identity.previous}**), ficou fantástico!`;
-    }
-
-    const embed = new EmbedBuilder()
-        .setTitle('🤖 Protocolo Jarvis - Atendimento de Elite')
-        .setDescription(
-            `${personalGreeting}\n\n` +
-            `*É uma honra tê-lo conosco novamente. Estou processando sua solicitação com prioridade máxima.*\n\n` +
-            `${welcomeText}\n\n` +
-            (memories.length > 0 ? `*Lembro-me perfeitamente de nossa última interação sobre ${memories[0].interaction_type}. Gostaria de continuar ou iniciar algo novo?*\n\n` : '') +
-            `**Em que posso ser útil neste momento? Por favor, selecione uma diretriz:**`
-        )
-        .setColor(0x00FFFF) // Ciano estilo holograma Jarvis
-        .setTimestamp()
-        .setFooter({ text: 'IA de Atendimento | Evoluindo sempre para melhor atendê-lo.' });
-
-    if (topCategories.length > 0) {
-        const recommended = topCategories.map(c => `• ${c.category_chosen}`).join('\n');
-        embed.addFields({ name: '🌟 Recomendações (Mais pedidos)', value: recommended });
-    }
-
-    const rows = [];
-    let currentRow = new ActionRowBuilder();
-
-    // IA: Adiciona botão de controle de áudio
-    const voiceStatusEmoji = identity.voice_enabled === 1 ? '🔊' : '🔇';
-    const voiceStatusLabel = identity.voice_enabled === 1 ? 'Silenciar Jarvis' : 'Ativar Voz do Jarvis';
-    
-    currentRow.addComponents(
-        new ButtonBuilder()
-            .setCustomId(`ai_toggle_voice_${conversationId}`)
-            .setLabel(voiceStatusLabel)
-            .setEmoji(voiceStatusEmoji)
-            .setStyle(identity.voice_enabled === 1 ? ButtonStyle.Danger : ButtonStyle.Success)
-    );
-
-    // Adiciona botão de Whitelist se configurado
-    const whitelistConfig = getWhitelistConfig(interaction.guildId);
-    if (whitelistConfig && whitelistConfig.category_id) {
-        currentRow.addComponents(
-            new ButtonBuilder()
-                .setCustomId(`ai_choice_whitelist_${conversationId}`)
-                .setLabel('Whitelist')
-                .setEmoji('📝')
-                .setStyle(ButtonStyle.Primary)
-        );
-    }
-
-    // Adiciona botões de categorias de ticket
-    categories.forEach((cat, index) => {
-        if (currentRow.components.length >= 5) {
-            rows.push(currentRow);
-            currentRow = new ActionRowBuilder();
-        }
-        
-        currentRow.addComponents(
-            new ButtonBuilder()
-                .setCustomId(`ai_choice_ticket_${cat.name}_${conversationId}`)
-                .setLabel(cat.name)
-                .setEmoji(cat.emoji || '🎫')
-                .setStyle(ButtonStyle.Secondary)
-        );
-    });
-
-    if (currentRow.components.length > 0) rows.push(currentRow);
+async function sendWelcomeMessage(interaction, conversationId) {
+    const guildId = interaction.guildId;
+    const userId = interaction.user.id;
+    const identity = trackUserIdentity(userId, guildId, interaction.member.displayName);
+    const memories = getRecentMemories(userId, guildId, 1);
+    const categories = getTicketCategories(guildId);
+    const topCategories = getTopCategories(guildId, 3);
+    const whitelistConfig = getWhitelistConfig(guildId);
+    const knowledge = getAIKnowledge('ajuda');
+    const welcomeText = knowledge?.response_data ||
+        'Estou aqui para unificar e facilitar o seu atendimento. Como posso ajudar você hoje?';
 
     await interaction.editReply({
-        embeds: [embed],
-        components: rows
+        embeds: [createWelcomeEmbed({ identity, memories, welcomeText, topCategories })],
+        components: createWelcomeComponents({
+            identity,
+            conversationId,
+            categories,
+            whitelistEnabled: Boolean(whitelistConfig?.category_id)
+        })
     });
 
-    // IA: Se o usuário estiver em um canal de voz e com áudio ativado, o Jarvis fala com ele
     const voiceChannel = interaction.member.voice.channel;
     if (voiceChannel && identity.voice_enabled === 1) {
         const voiceSystem = require('../utils/voice-system');
@@ -162,67 +73,68 @@ async function sendWelcomeMessage(interaction, client, conversationId) {
     }
 }
 
-/**
- * Processa a escolha do usuário
- */
 async function handleAIChoice(interaction, client) {
-    const parts = interaction.customId.split('_');
-    const type = parts[2]; // whitelist ou ticket
-    const value = parts[3]; // nome da categoria ou ID da conversa
-    const conversationId = parts[parts.length - 1];
+    const { type, value, conversationId } = parseAIChoice(interaction.customId);
+    const selectedCategory = type === 'ticket'
+        ? getTicketCategories(interaction.guildId)
+            .find(category => String(category.id) === value || category.name === value)
+        : null;
+    const categoryName = selectedCategory?.name || value;
 
     await interaction.deferUpdate();
 
-    // Atualiza o estado da conversa
-    updateAIConversation(conversationId, { 
-        current_state: { step: 'routing', choice: type, value: value }
+    updateAIConversation(conversationId, {
+        current_state: { step: 'routing', choice: type, value: categoryName }
     });
-
-    // Registra dados de aprendizado
     saveAILearningData({
         guild_id: interaction.guildId,
         conversation_id: conversationId,
-        category_chosen: type === 'whitelist' ? 'Whitelist' : value,
+        category_chosen: type === 'whitelist' ? 'Whitelist' : categoryName,
         resolution_status: 'routing'
     });
 
-    // IA: Adiciona memória recente (Cérebro)
-    const { addRecentMemory } = require('../utils/database');
-    addRecentMemory(interaction.user.id, interaction.guildId, type === 'whitelist' ? 'Whitelist' : `Ticket (${value})`, `O usuário escolheu a categoria ${value || type}.`);
+    const interactionType = type === 'whitelist' ? 'Whitelist' : `Ticket (${categoryName})`;
+    addRecentMemory(
+        interaction.user.id,
+        interaction.guildId,
+        interactionType,
+        `O usuário escolheu ${interactionType}.`
+    );
 
     if (type === 'whitelist') {
-        // Redireciona para o handler de whitelist (precisamos adaptar o handler para aceitar o redirecionamento)
         const { handleWhitelistButton } = require('./whitelistHandler');
         await handleWhitelistButton(interaction, client, true);
     } else if (type === 'ticket') {
-        // Redireciona para o handler de ticket
         const { handleTicketOpen } = require('./ticketHandler');
-        await handleTicketOpen(interaction, client, value, true);
+        await handleTicketOpen(interaction, client, categoryName, true);
     }
+}
+
+function parseAIChoice(customId) {
+    const match = /^ai_choice_(whitelist|ticket)_(.+)$/.exec(customId);
+    if (!match) throw new Error('Invalid AI choice interaction identifier.');
+
+    const parts = match[2].split('_');
+    const conversationId = parts.pop();
+    const value = match[1] === 'whitelist' ? null : parts.join('_');
+    if (!/^\d+$/.test(conversationId) || (match[1] === 'ticket' && !value)) {
+        throw new Error('Invalid AI choice interaction identifier.');
+    }
+
+    return { type: match[1], value, conversationId };
+}
+
+async function handleAIVoiceToggle(interaction) {
+    toggleUserVoice(interaction.user.id, interaction.guildId);
+    const conversationId = interaction.customId.split('_').at(-1);
+
+    await interaction.deferUpdate();
+    await sendWelcomeMessage(interaction, conversationId);
 }
 
 module.exports = {
     handleAIStart,
-    handleAIChoice
-};
-
-/**
- * Alterna a preferência de voz do usuário
- */
-async function handleAIVoiceToggle(interaction, client) {
-    const { toggleUserVoice } = require('../utils/database');
-    const newState = toggleUserVoice(interaction.user.id, interaction.guildId);
-    
-    const parts = interaction.customId.split('_');
-    const conversationId = parts[parts.length - 1];
-
-    await interaction.deferUpdate();
-    
-    // Recarrega a mensagem de boas-vindas com o novo estado do botão
-    await sendWelcomeMessage(interaction, client, conversationId);
-}
-
-module.exports = {
-    ...module.exports,
-    handleAIVoiceToggle
+    handleAIChoice,
+    handleAIVoiceToggle,
+    parseAIChoice
 };

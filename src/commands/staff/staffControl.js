@@ -2,6 +2,7 @@ const { SlashCommandBuilder, PermissionFlagsBits, ActionRowBuilder, ButtonBuilde
 const { getStaffConfig, getManagedStaff, addManagedStaff, removeManagedStaff } = require('../../utils/staffDatabase');
 const { forceStaffPanelUpdate } = require('../../utils/staffPanelUpdater');
 const logger = require('../../utils/system-logs');
+const { hasCapability } = require('../../utils/permissionService');
 
 // IDs de botões
 const ADD_STAFF_ID = 'staff_add';
@@ -11,7 +12,7 @@ module.exports = {
     data: new SlashCommandBuilder()
         .setName('staff')
         .setDescription('Comandos de gerenciamento de Staff.')
-        .setDefaultMemberPermissions(PermissionFlagsBits.ManageRoles) // Permissão padrão para quem pode usar
+        .setDefaultMemberPermissions(null)
         .addSubcommand(subcommand =>
             subcommand
                 .setName('painel')
@@ -30,7 +31,7 @@ module.exports = {
 
         // Verifica se o usuário tem o cargo de administrador configurado ou permissão de Administrador
         // O admin_role_id é configurado via /staffconfig canais
-        if (config.admin_role_id && !interaction.member.roles.cache.has(config.admin_role_id) && !interaction.member.permissions.has(PermissionFlagsBits.Administrator)) {
+        if (!hasCapability(interaction.member, 'supervisor')) {
             return interaction.reply({ 
                 content: `❌ Você não tem permissão para usar este comando. Apenas membros com o cargo <@&${config.admin_role_id}> ou Administradores podem usá-lo.`, 
                 ephemeral: true 

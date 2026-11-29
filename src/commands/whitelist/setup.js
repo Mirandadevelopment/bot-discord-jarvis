@@ -54,6 +54,13 @@ module.exports = {
             .setDescription('URL da imagem/banner para o painel de whitelist (opcional)')
             .setRequired(false)
         )
+        .addStringOption(option =>
+          option
+            .setName('instrucoes')
+            .setDescription('Instruções detalhadas mostradas ao cliente (opcional)')
+            .setMaxLength(1000)
+            .setRequired(false)
+        )
     ),
 
   async execute(interaction, client) {
@@ -66,6 +73,7 @@ module.exports = {
       const approvedRole = interaction.options.getRole('cargo_aprovado');
       const pendingRole = interaction.options.getRole('cargo_pendente');
       const logChannel = interaction.options.getChannel('logs');
+      const instructions = interaction.options.getString('instrucoes');
 
       // Validações
       if (panelChannel.type !== 0) {
@@ -104,7 +112,8 @@ module.exports = {
         approved_role_id: approvedRole.id,
         pending_role_id: pendingRole?.id || null,
         log_channel_id: logChannel?.id || null,
-        banner_url: banner || null
+        banner_url: banner || null,
+        instructions: instructions || null
       };
 
       saveWhitelistConfig(interaction.guildId, config);

@@ -13,7 +13,7 @@
     "install-all": "npm install && cd website && npm install",
     "typecheck:website": "npm --prefix website run check",
     "lint": "node scripts/lint.js",
-    "test": "npm --prefix website test",
+    "test": "node --test src/handlers/*.test.js src/utils/*.test.js && npm --prefix website test",
     "qa": "npm run typecheck:website && npm run lint && npm run test"
   },
   "keywords": [

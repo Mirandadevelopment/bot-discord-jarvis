@@ -4,6 +4,7 @@ const fs = require('fs');
 // ✨ Importação necessária para o gatilho de atualização
 const { initializeStaffTables } = require('./staffDatabase');
 const { exportToFile } = require('./db-exporter');
+const { encryptSecret, isEncryptedSecret, getEncryptionKey } = require('./secretEncryption');
 let ratingPanelHandler; 
 
 const dataRoot = process.env.BOT_INSTANCE_DATA_DIR
@@ -50,6 +51,8 @@ function initializeDatabase() {
     try { db.prepare('ALTER TABLE whitelist_configs ADD COLUMN db_id_type TEXT DEFAULT "numeric"').run(); } catch (e) { /* Coluna já existe */ }
     try { db.prepare('ALTER TABLE whitelist_configs ADD COLUMN db_id_column TEXT DEFAULT "id"').run(); } catch (e) { /* Coluna já existe */ }
     try { db.prepare('ALTER TABLE whitelist_configs ADD COLUMN db_steam_column TEXT DEFAULT "steam"').run(); } catch (e) { /* Coluna já existe */ }
+    try { db.prepare('ALTER TABLE whitelist_configs ADD COLUMN instructions TEXT').run(); } catch (e) { /* Coluna já existe */ }
+    migrateWhitelistPasswords();
 
     // 3. Configurações de Tickets (CONDENSADA)
     db.exec('CREATE TABLE IF NOT EXISTS ticket_configs (guild_id TEXT PRIMARY KEY, panel_channel_id TEXT, panel_message_id TEXT, category_id TEXT, log_channel_id TEXT, staff_role_id TEXT, transcript_channel_id TEXT, banner_url TEXT, FOREIGN KEY (guild_id) REFERENCES guild_configs(guild_id) ON DELETE CASCADE)');
@@ -127,6 +130,10 @@ function initializeDatabase() {
 
     // 21. Configurações de Voz da IA
     db.exec('CREATE TABLE IF NOT EXISTS ai_voice_configs (guild_id TEXT PRIMARY KEY, tts_enabled INTEGER DEFAULT 0, stt_enabled INTEGER DEFAULT 0, voice_id TEXT DEFAULT "Jarvis", FOREIGN KEY (guild_id) REFERENCES guild_configs(guild_id) ON DELETE CASCADE)');
+    db.exec('CREATE TABLE IF NOT EXISTS ai_faqs (id INTEGER PRIMARY KEY AUTOINCREMENT, guild_id TEXT NOT NULL, question TEXT NOT NULL, answer TEXT NOT NULL, category TEXT NOT NULL DEFAULT "general", active INTEGER NOT NULL DEFAULT 1, created_by TEXT, created_at DATETIME DEFAULT CURRENT_TIMESTAMP)');
+    db.exec('CREATE INDEX IF NOT EXISTS idx_ai_faqs_guild_active ON ai_faqs(guild_id, active)');
+    db.exec('CREATE TABLE IF NOT EXISTS ai_learning_suggestions (id INTEGER PRIMARY KEY AUTOINCREMENT, guild_id TEXT NOT NULL, ticket_id INTEGER NOT NULL, question TEXT NOT NULL, answer TEXT NOT NULL, category TEXT NOT NULL DEFAULT "general", status TEXT NOT NULL DEFAULT "pending", created_at DATETIME DEFAULT CURRENT_TIMESTAMP, reviewed_by TEXT, reviewed_at DATETIME, UNIQUE(guild_id, ticket_id))');
+    db.exec("CREATE TABLE IF NOT EXISTS staff_role_capabilities (guild_id TEXT NOT NULL, role_id TEXT NOT NULL, capability TEXT NOT NULL CHECK(capability IN ('support', 'whitelist', 'supervisor')), created_at DATETIME DEFAULT CURRENT_TIMESTAMP, PRIMARY KEY(guild_id, role_id, capability))");
 
     console.log('✅ Banco de dados inicializado com sucesso!');
     
@@ -135,6 +142,35 @@ function initializeDatabase() {
     if (exportToFile(db, exportPath)) {
         console.log('💾 Backup SQL para HeidiSQL gerado em: /database/backup_portabilidade.sql');
     }
+}
+
+function migrateWhitelistPasswords() {
+    const rows = db.prepare(
+        'SELECT guild_id, mysql_password FROM whitelist_configs WHERE mysql_password IS NOT NULL'
+    ).all();
+    const legacyRows = rows.filter(row => !isEncryptedSecret(row.mysql_password));
+
+    if (legacyRows.length === 0) return;
+
+    if (!process.env.BOT_CONFIG_ENCRYPTION_KEY) {
+        console.warn(
+            `⚠️ ${legacyRows.length} credencial(is) MySQL ainda armazenada(s) sem criptografia. ` +
+            'Defina BOT_CONFIG_ENCRYPTION_KEY para migrá-las.'
+        );
+        return;
+    }
+
+    getEncryptionKey();
+    const updatePassword = db.prepare(
+        'UPDATE whitelist_configs SET mysql_password = ? WHERE guild_id = ?'
+    );
+    const migrate = db.transaction(() => {
+        for (const row of legacyRows) {
+            updatePassword.run(encryptSecret(row.mysql_password), row.guild_id);
+        }
+    });
+    migrate();
+    console.log(`🔐 ${legacyRows.length} credencial(is) MySQL migrada(s) para armazenamento criptografado.`);
 }
 
 /**
@@ -818,14 +854,19 @@ function trackUserIdentity(userId, guildId, currentName) {
     if (existing) {
         if (existing.current_name !== currentName) {
             db.prepare('UPDATE user_identity_history SET previous_name = ?, current_name = ?, last_seen = CURRENT_TIMESTAMP WHERE id = ?').run(existing.current_name, currentName, existing.id);
-            return { changed: true, previous: existing.current_name, current: currentName };
+            return {
+                changed: true,
+                previous: existing.current_name,
+                current: currentName,
+                voice_enabled: existing.voice_enabled
+            };
         } else {
             db.prepare('UPDATE user_identity_history SET last_seen = CURRENT_TIMESTAMP WHERE id = ?').run(existing.id);
-            return { changed: false, current: currentName };
+            return { changed: false, current: currentName, voice_enabled: existing.voice_enabled };
         }
     } else {
         db.prepare('INSERT INTO user_identity_history (user_id, guild_id, current_name) VALUES (?, ?, ?)').run(userId, guildId, currentName);
-        return { changed: false, is_new: true, current: currentName };
+        return { changed: false, is_new: true, current: currentName, voice_enabled: 1 };
     }
 }
 
@@ -867,4 +908,119 @@ function toggleUserVoice(userId, guildId) {
 module.exports = {
     ...module.exports,
     toggleUserVoice
+};
+
+function getRelevantAIFaqs(guildId, query, category = null, limit = 8) {
+    const faqs = db.prepare(
+        'SELECT id, question, answer, category FROM ai_faqs WHERE guild_id = ? AND active = 1 ORDER BY created_at DESC LIMIT 100'
+    ).all(guildId);
+    const terms = String(query || '').toLocaleLowerCase().match(/[\p{L}\p{N}]{3,}/gu) || [];
+    const uniqueTerms = [...new Set(terms)];
+
+    return faqs
+        .map(faq => {
+            const text = `${faq.question} ${faq.answer} ${faq.category}`.toLocaleLowerCase();
+            const score = uniqueTerms.reduce((total, term) => total + (text.includes(term) ? 1 : 0), 0)
+                + (category && faq.category === category ? 2 : 0);
+            return { ...faq, score };
+        })
+        .filter(faq => faq.score > 0)
+        .sort((left, right) => right.score - left.score)
+        .slice(0, Math.max(1, Math.min(Number(limit) || 8, 12)))
+        .map(({ score, ...faq }) => faq);
+}
+
+function createAILearningSuggestion(suggestion) {
+    return db.prepare(`
+        INSERT INTO ai_learning_suggestions (guild_id, ticket_id, question, answer, category)
+        VALUES (@guild_id, @ticket_id, @question, @answer, @category)
+        ON CONFLICT(guild_id, ticket_id) DO NOTHING
+    `).run({
+        ...suggestion,
+        category: suggestion.category || 'general'
+    });
+}
+
+function getPendingAILearningSuggestions(guildId, limit = 20) {
+    return db.prepare(`
+        SELECT id, ticket_id, question, answer, category, created_at
+        FROM ai_learning_suggestions
+        WHERE guild_id = ? AND status = 'pending'
+        ORDER BY created_at ASC
+        LIMIT ?
+    `).all(guildId, Math.max(1, Math.min(Number(limit) || 20, 50)));
+}
+
+function approveAILearningSuggestion(guildId, suggestionId, reviewerId) {
+    const approve = db.transaction(() => {
+        const suggestion = db.prepare(`
+            SELECT * FROM ai_learning_suggestions
+            WHERE guild_id = ? AND id = ? AND status = 'pending'
+        `).get(guildId, suggestionId);
+        if (!suggestion) return false;
+
+        db.prepare(`
+            INSERT INTO ai_faqs (guild_id, question, answer, category, created_by)
+            VALUES (?, ?, ?, ?, ?)
+        `).run(guildId, suggestion.question, suggestion.answer, suggestion.category, reviewerId);
+        db.prepare(`
+            UPDATE ai_learning_suggestions
+            SET status = 'approved', reviewed_by = ?, reviewed_at = CURRENT_TIMESTAMP
+            WHERE id = ?
+        `).run(reviewerId, suggestion.id);
+        return true;
+    });
+    return approve();
+}
+
+function rejectAILearningSuggestion(guildId, suggestionId, reviewerId) {
+    return db.prepare(`
+        UPDATE ai_learning_suggestions
+        SET status = 'rejected', reviewed_by = ?, reviewed_at = CURRENT_TIMESTAMP
+        WHERE guild_id = ? AND id = ? AND status = 'pending'
+    `).run(reviewerId, guildId, suggestionId).changes > 0;
+}
+
+function addApprovedAIFAQ(guildId, question, answer, category, creatorId) {
+    return db.prepare(`
+        INSERT INTO ai_faqs (guild_id, question, answer, category, created_by)
+        VALUES (?, ?, ?, ?, ?)
+    `).run(guildId, question, answer, category || 'general', creatorId);
+}
+
+function getRoleCapabilities(guildId, capabilities = []) {
+    if (!capabilities.length) {
+        return db.prepare('SELECT role_id, capability FROM staff_role_capabilities WHERE guild_id = ?')
+            .all(guildId);
+    }
+    const placeholders = capabilities.map(() => '?').join(', ');
+    return db.prepare(
+        `SELECT role_id, capability FROM staff_role_capabilities WHERE guild_id = ? AND capability IN (${placeholders})`
+    ).all(guildId, ...capabilities);
+}
+
+function setRoleCapability(guildId, roleId, capability) {
+    return db.prepare(`
+        INSERT OR IGNORE INTO staff_role_capabilities (guild_id, role_id, capability)
+        VALUES (?, ?, ?)
+    `).run(guildId, roleId, capability);
+}
+
+function removeRoleCapability(guildId, roleId, capability) {
+    return db.prepare(`
+        DELETE FROM staff_role_capabilities WHERE guild_id = ? AND role_id = ? AND capability = ?
+    `).run(guildId, roleId, capability);
+}
+
+module.exports = {
+    ...module.exports,
+    getRelevantAIFaqs,
+    createAILearningSuggestion,
+    getPendingAILearningSuggestions,
+    approveAILearningSuggestion,
+    rejectAILearningSuggestion,
+    addApprovedAIFAQ,
+    getRoleCapabilities,
+    setRoleCapability,
+    removeRoleCapability
 };

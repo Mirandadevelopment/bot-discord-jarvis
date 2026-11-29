@@ -15,6 +15,9 @@ const {
 const { whitelistStartedEmbedDynamic } = require('../utils/dynamicEmbeds');
 const logger = require('../utils/system-logs');
 const { assertSqlIdentifier } = require('../utils/sqlIdentifiers');
+const { decryptSecret } = require('../utils/secretEncryption');
+const { answerQuestion } = require('../utils/aiService');
+const { getCapabilityRoles } = require('../utils/permissionService');
 
 /**
  * Cria conexão com MySQL usando configurações do servidor
@@ -27,7 +30,7 @@ async function getMySQLConnection(config) {
   return await mysql.createConnection({
     host: config.mysql_host,
     user: config.mysql_user,
-    password: config.mysql_password,
+    password: decryptSecret(config.mysql_password),
     database: config.mysql_database,
     port: config.mysql_port || 3306
   });
@@ -191,6 +194,7 @@ async function handleWhitelistButton(interaction, client, isAI = false) {
     }
 
     // Cria canal privado
+    const reviewerRoles = getCapabilityRoles(interaction.guildId, 'whitelist');
     const channel = await interaction.guild.channels.create({
       name: `whitelist-${interaction.user.username}`,
       type: ChannelType.GuildText,
@@ -215,7 +219,15 @@ async function handleWhitelistButton(interaction, client, isAI = false) {
             PermissionFlagsBits.SendMessages,
             PermissionFlagsBits.ManageChannels
           ]
-        }
+        },
+        ...reviewerRoles.map(roleId => ({
+          id: roleId,
+          allow: [
+            PermissionFlagsBits.ViewChannel,
+            PermissionFlagsBits.SendMessages,
+            PermissionFlagsBits.ReadMessageHistory
+          ]
+        }))
       ]
     });
 
@@ -270,11 +282,20 @@ async function handleWhitelistMessage(message, client, pendingWhitelist) {
 
   // Valida formato
   if (!isValidIdFormat(userInput, idType)) {
+    let reply;
+    try {
+      reply = await answerQuestion({
+        guildId: message.guildId,
+        question: userInput,
+        scope: 'whitelist',
+        whitelistInstructions: config.instructions
+      });
+    } catch (error) {
+      logger.consoleLog('warning', `Assistente de whitelist indisponível: ${error.message}`);
+      reply = `Envie ${idTypeLabel} no formato \`${exampleFormat}\`. A equipe também pode orientar você por aqui.`;
+    }
     return await message.reply({
-      embeds: [errorEmbed(
-        'Formato Inválido',
-        `O ${idTypeLabel} deve estar no formato correto (Ex: \`${exampleFormat}\`).\n\nPor favor, envie novamente no formato correto.`
-      )]
+      embeds: [errorEmbed('Orientação da Whitelist', reply)]
     });
   }
 
@@ -320,14 +341,6 @@ async function handleWhitelistMessage(message, client, pendingWhitelist) {
       steam_id: userInput, 
       status: 'approved'
     });
-
-    // IA: Analisa o encerramento para aprendizado
-    const { getActiveAIConversation } = require('../utils/database');
-    const learningModule = require('../utils/learningModule');
-    const conversation = getActiveAIConversation(message.guildId, message.author.id);
-    if (conversation) {
-        learningModule.analyzeConversation(conversation.id);
-    }
 
     // Atribui cargos
     const member = message.guild.members.cache.get(message.author.id);

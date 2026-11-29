@@ -179,18 +179,28 @@ async function startBotProcess(
 
   const stdoutFd = fs.openSync(paths.stdoutLog, "a");
   const stderrFd = fs.openSync(paths.stderrLog, "a");
+  const runtimeEnv = Object.fromEntries(
+    ["PATH", "HOME", "TMP", "TEMP", "SystemRoot"]
+      .filter(key => process.env[key])
+      .map(key => [key, process.env[key]!])
+  );
 
   const child = spawn(process.execPath, [botEntryPath], {
     cwd: repoRoot,
     detached: true,
     env: {
-      ...process.env,
+      ...runtimeEnv,
+      NODE_ENV: process.env.NODE_ENV || "production",
       TOKEN: botToken,
       GUILD_ID: serverId,
       ALLOWED_GUILD_ID: serverId,
       BOT_INSTANCE_ID: String(instanceId),
       BOT_LICENSE_OWNER_ID: ownerId,
       BOT_INSTANCE_DATA_DIR: paths.runtimeDir,
+      BOT_CONFIG_ENCRYPTION_KEY: process.env.BOT_CONFIG_ENCRYPTION_KEY,
+      OPENAI_API_KEY: process.env.OPENAI_API_KEY,
+      OPENAI_MODEL: process.env.OPENAI_MODEL,
+      SECURITY_AUDIT_WEBHOOK_URL: process.env.SECURITY_AUDIT_WEBHOOK_URL,
     },
     stdio: ["ignore", stdoutFd, stderrFd],
   });

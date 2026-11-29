@@ -6,6 +6,7 @@ const logger = require('../utils/system-logs');
 const { errorEmbed } = require('../utils/embeds');
 const { _tc } = require('../utils/security-provider');
 const { isGuildAllowed } = require('../utils/instanceGuard');
+const { hasCapability } = require('../utils/permissionService');
 
 // --- Handlers de Tickets (Importação Estática) ---
 const { 
@@ -96,7 +97,7 @@ module.exports = {
         if (customId === ADD_STAFF_ID || customId === REMOVE_STAFF_ID) {
             const config = getStaffConfig(guildId);
             if (config && config.admin_role_id) {
-                if (!interaction.member.roles.cache.has(config.admin_role_id) && !interaction.member.permissions.has(PermissionFlagsBits.Administrator)) {
+                if (!hasCapability(interaction.member, 'supervisor')) {
                     return interaction.reply({ content: `❌ Você não tem permissão para usar este painel.`, ephemeral: true });
                 }
 
@@ -173,6 +174,9 @@ module.exports = {
 
         if (customId.startsWith('staffModal_')) {
             const config = getStaffConfig(guildId);
+            if (!hasCapability(interaction.member, 'supervisor')) {
+                return interaction.reply({ content: '❌ Você não tem permissão para gerenciar a equipe.', ephemeral: true });
+            }
             if (!config || !config.log_channel_id) return interaction.reply({ content: '❌ Canal de log não configurado.', ephemeral: true });
 
             await interaction.deferReply({ ephemeral: true });

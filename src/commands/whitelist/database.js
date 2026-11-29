@@ -4,6 +4,7 @@ const { successEmbed, errorEmbed } = require('../../utils/embeds');
 const logger = require('../../utils/system-logs');
 const mysql = require('mysql2/promise');
 const { assertSqlIdentifier } = require('../../utils/sqlIdentifiers');
+const { encryptSecret } = require('../../utils/secretEncryption');
 
 module.exports = {
   data: new SlashCommandBuilder()
@@ -48,6 +49,7 @@ module.exports = {
       const host = interaction.options.getString('host');
       const user = interaction.options.getString('usuario');
       const password = interaction.options.getString('senha');
+      const encryptedPassword = encryptSecret(password);
       const database = interaction.options.getString('database');
       const port = interaction.options.getInteger('porta') || 3306;
 
@@ -92,7 +94,7 @@ module.exports = {
       const config = getWhitelistConfig(interaction.guildId) || {};
       config.mysql_host = host;
       config.mysql_user = user;
-      config.mysql_password = password;
+      config.mysql_password = encryptedPassword;
       config.mysql_database = database;
       config.mysql_port = port;
 
@@ -126,7 +128,12 @@ module.exports = {
       logger.consoleLog('error', `Erro no comando whitelist database: ${error.message}`);
       console.error(error);
       await interaction.editReply({
-        embeds: [errorEmbed('Erro', 'Ocorreu um erro ao configurar o banco de dados.')],
+        embeds: [errorEmbed(
+          'Erro',
+          error.message.includes('BOT_CONFIG_ENCRYPTION_KEY')
+            ? 'Configure BOT_CONFIG_ENCRYPTION_KEY no arquivo .env com uma chave de 64 caracteres hexadecimais e reinicie o bot.'
+            : 'Ocorreu um erro ao configurar o banco de dados.'
+        )],
         ephemeral: true
       }).catch(() => {});
     }
