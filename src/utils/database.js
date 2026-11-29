@@ -72,6 +72,8 @@ function initializeDatabase() {
     
     // 6. Whitelists Pendentes (cache local) (CONDENSADA)
     db.exec('CREATE TABLE IF NOT EXISTS whitelist_pending (id INTEGER PRIMARY KEY AUTOINCREMENT, guild_id TEXT NOT NULL, user_id TEXT NOT NULL, channel_id TEXT NOT NULL, steam_id TEXT, status TEXT DEFAULT "pending", created_at DATETIME DEFAULT CURRENT_TIMESTAMP, FOREIGN KEY (guild_id) REFERENCES guild_configs(guild_id) ON DELETE CASCADE)');
+    db.exec("CREATE TABLE IF NOT EXISTS whitelist_reminders (guild_id TEXT NOT NULL, user_id TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'pending' CHECK(status IN ('pending', 'completed', 'left', 'blocked')), dm_channel_id TEXT, message_id TEXT, reminder_count INTEGER NOT NULL DEFAULT 0, last_sent_at DATETIME, last_attempt_at DATETIME, created_at DATETIME DEFAULT CURRENT_TIMESTAMP, PRIMARY KEY(guild_id, user_id))");
+    db.exec("CREATE INDEX IF NOT EXISTS idx_whitelist_reminders_due ON whitelist_reminders(status, last_attempt_at)");
 
     // 7. Configurações de Welcome (CONDENSADA)
     db.exec('CREATE TABLE IF NOT EXISTS welcome_configs (guild_id TEXT PRIMARY KEY, channel_id TEXT, message TEXT, banner_url TEXT, role_id TEXT, enabled INTEGER DEFAULT 0, FOREIGN KEY (guild_id) REFERENCES guild_configs(guild_id) ON DELETE CASCADE)');
@@ -379,15 +381,113 @@ function getPendingWhitelistByChannel(channelId) {
   return db.prepare('SELECT * FROM whitelist_pending WHERE channel_id = ? AND status = ?').get(channelId, 'pending');
 }
 
-/**
- * Atualiza whitelist pendente
- */
+function getPendingWhitelistByUser(guildId, userId) {
+    return db.prepare(`
+        SELECT * FROM whitelist_pending
+        WHERE guild_id = ? AND user_id = ? AND status = 'pending'
+        ORDER BY id DESC LIMIT 1
+    `).get(guildId, userId);
+}
+
+function deletePendingWhitelistByChannel(channelId) {
+    return db.prepare(
+        "DELETE FROM whitelist_pending WHERE channel_id = ? AND status = 'pending'"
+    ).run(channelId).changes > 0;
+}
+
 function updatePendingWhitelist(id, updates) {
   const fields = Object.keys(updates).map(key => `${key} = ?`).join(', ');
   const values = [...Object.values(updates), id];
   return db.prepare(`UPDATE whitelist_pending SET ${fields} WHERE id = ?`).run(...values);
 }
 
+function hasApprovedWhitelist(guildId, userId) {
+    return Boolean(db.prepare(
+        "SELECT 1 FROM whitelist_pending WHERE guild_id = ? AND user_id = ? AND status = 'approved' LIMIT 1"
+    ).get(guildId, userId));
+}
+
+function registerWhitelistReminder(guildId, userId) {
+    return db.prepare(`
+        INSERT INTO whitelist_reminders (guild_id, user_id)
+        VALUES (?, ?)
+        ON CONFLICT(guild_id, user_id) DO UPDATE SET
+            status = 'pending',
+            dm_channel_id = NULL,
+            message_id = NULL,
+            reminder_count = 0,
+            last_sent_at = NULL,
+            last_attempt_at = NULL,
+            created_at = CURRENT_TIMESTAMP
+        WHERE whitelist_reminders.status IN ('left', 'blocked')
+    `).run(guildId, userId);
+}
+
+function getWhitelistReminder(guildId, userId) {
+    return db.prepare(
+        'SELECT * FROM whitelist_reminders WHERE guild_id = ? AND user_id = ?'
+    ).get(guildId, userId);
+}
+
+function getDueWhitelistReminders(limit = 100) {
+    return db.prepare(`
+        SELECT * FROM whitelist_reminders
+        WHERE status = 'pending'
+          AND (
+            last_attempt_at IS NULL
+            OR datetime(last_attempt_at, '+1 hour') <= CURRENT_TIMESTAMP
+          )
+        ORDER BY COALESCE(last_attempt_at, created_at)
+        LIMIT ?
+    `).all(Math.max(1, Math.min(Number(limit) || 100, 500)));
+}
+
+function recordWhitelistReminderAttempt(guildId, userId) {
+    return db.prepare(`
+        UPDATE whitelist_reminders
+        SET last_attempt_at = CURRENT_TIMESTAMP
+        WHERE guild_id = ? AND user_id = ? AND status = 'pending'
+    `).run(guildId, userId).changes > 0;
+}
+
+function saveWhitelistReminderMessage(guildId, userId, channelId, messageId) {
+    return db.prepare(`
+        UPDATE whitelist_reminders
+        SET dm_channel_id = ?, message_id = ?, reminder_count = reminder_count + 1,
+            last_sent_at = CURRENT_TIMESTAMP, last_attempt_at = CURRENT_TIMESTAMP
+        WHERE guild_id = ? AND user_id = ? AND status = 'pending'
+    `).run(channelId, messageId, guildId, userId).changes > 0;
+}
+
+function completeWhitelistReminder(guildId, userId, channelId = null, messageId = null) {
+    return db.prepare(`
+        INSERT INTO whitelist_reminders
+            (guild_id, user_id, status, dm_channel_id, message_id, last_sent_at, last_attempt_at)
+        VALUES (?, ?, 'completed', ?, ?, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
+        ON CONFLICT(guild_id, user_id) DO UPDATE SET
+            status = 'completed',
+            dm_channel_id = excluded.dm_channel_id,
+            message_id = excluded.message_id,
+            last_sent_at = CURRENT_TIMESTAMP,
+            last_attempt_at = CURRENT_TIMESTAMP
+    `).run(guildId, userId, channelId, messageId);
+}
+
+function stopWhitelistReminder(guildId, userId, status = 'left') {
+    if (!['left', 'blocked', 'completed'].includes(status)) {
+        throw new Error(`Invalid whitelist reminder status: ${status}`);
+    }
+
+    return db.prepare(`
+        UPDATE whitelist_reminders
+        SET status = ?, dm_channel_id = NULL, message_id = NULL
+        WHERE guild_id = ? AND user_id = ? AND status = 'pending'
+    `).run(status, guildId, userId).changes > 0;
+}
+
+/**
+ * Atualiza whitelist pendente
+ */
 /**
  * Obtém estatísticas de tickets
  */
@@ -712,7 +812,17 @@ module.exports = {
   getTotalApprovedWhitelists, 
   createPendingWhitelist,
   getPendingWhitelistByChannel,
-  updatePendingWhitelist,
+getPendingWhitelistByUser,
+deletePendingWhitelistByChannel,
+updatePendingWhitelist,
+hasApprovedWhitelist,
+registerWhitelistReminder,
+getWhitelistReminder,
+getDueWhitelistReminders,
+recordWhitelistReminderAttempt,
+saveWhitelistReminderMessage,
+completeWhitelistReminder,
+stopWhitelistReminder,
 	  getTicketStats,
 	  saveTicketRating,
 	  getTicketRating,

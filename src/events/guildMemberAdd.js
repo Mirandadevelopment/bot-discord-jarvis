@@ -1,15 +1,21 @@
 const { EmbedBuilder } = require('discord.js');
 const { getWelcomeConfig } = require('../utils/database');
 const logger = require('../utils/system-logs');
+const { startWhitelistRemindersForMember } = require('../utils/whitelistReminderService');
 
 module.exports = {
   name: 'guildMemberAdd',
   async execute(member, client) {
-    try {
-      await sendWelcomeMessage(member, client);
-    } catch (error) {
-      logger.consoleLog('error', `Erro ao enviar mensagem de boas-vindas: ${error.message}`);
-      console.error(error);
+    for (const [label, operation] of [
+      ['mensagem de boas-vindas', () => sendWelcomeMessage(member, client)],
+      ['lembrete inicial de whitelist', () => startWhitelistRemindersForMember(member, client)]
+    ]) {
+      try {
+        await operation();
+      } catch (error) {
+        logger.consoleLog('error', `Erro ao enviar ${label}: ${error.message}`);
+        console.error(error);
+      }
     }
   }
 };

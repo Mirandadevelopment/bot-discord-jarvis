@@ -12,8 +12,12 @@ const database = require('../utils/database');
 const { decryptSecret, isEncryptedSecret } = require('../utils/secretEncryption');
 const { parseAIChoice } = require('./conversationHandler');
 const learningModule = require('../utils/learningModule');
+const {
+    openPrivateWhitelistChannel,
+    sendReminder
+} = require('../utils/whitelistReminderService');
 
-test('active tickets are loaded from persistent storage and scoped by guild/user', t => {
+test('active tickets are loaded from persistent storage and scoped by guild/user', async t => {
     database.initializeDatabase();
     t.after(() => {
         database.getDatabase().close();
@@ -52,6 +56,101 @@ test('active tickets are loaded from persistent storage and scoped by guild/user
         database.getRelevantAIFaqs('guild-a', 'redefinir senha', 'conta')[0].answer,
         'Use o formulário oficial de recuperação de conta.'
     );
+
+    database.registerWhitelistReminder('guild-a', 'new-member');
+    assert.equal(database.getDueWhitelistReminders().length, 1);
+    database.recordWhitelistReminderAttempt('guild-a', 'new-member');
+    assert.equal(database.getDueWhitelistReminders().length, 0);
+    database.getDatabase().prepare(`
+        UPDATE whitelist_reminders
+        SET last_attempt_at = datetime('now', '-61 minutes')
+        WHERE guild_id = ? AND user_id = ?
+    `).run('guild-a', 'new-member');
+    assert.equal(database.getDueWhitelistReminders().length, 1);
+    database.saveWhitelistReminderMessage('guild-a', 'new-member', 'dm-channel', 'reminder-message');
+    assert.equal(database.getWhitelistReminder('guild-a', 'new-member').reminder_count, 1);
+    database.completeWhitelistReminder('guild-a', 'new-member', 'dm-channel', 'approval-message');
+    assert.equal(database.getWhitelistReminder('guild-a', 'new-member').status, 'completed');
+    assert.equal(database.getDueWhitelistReminders().length, 0);
+
+    database.saveWhitelistConfig('guild-a', {
+        category_id: 'whitelist-category',
+        approved_role_id: 'approved-role'
+    });
+    const channelOptions = [];
+    const sentMessages = [];
+    const privateChannel = {
+        id: 'private-whitelist-channel',
+        send: async payload => sentMessages.push(payload)
+    };
+    const member = {
+        id: 'new-member',
+        user: { username: 'New Member' },
+        toString: () => '<@new-member>',
+        guild: {
+            id: 'guild-a',
+            channels: {
+                create: async options => {
+                    channelOptions.push(options);
+                    return privateChannel;
+                },
+                fetch: async channelId => channelId === privateChannel.id ? privateChannel : null
+            }
+        }
+    };
+    const whitelistChannel = await openPrivateWhitelistChannel(
+        member,
+        { user: { id: 'bot-id' } },
+        database.getWhitelistConfig('guild-a')
+    );
+    assert.equal(whitelistChannel.id, privateChannel.id);
+    assert.equal(channelOptions.length, 1);
+    assert.equal(
+        channelOptions[0].permissionOverwrites.find(overwrite => overwrite.id === 'guild-a')
+            .deny.includes(require('discord.js').PermissionFlagsBits.ViewChannel),
+        true
+    );
+    assert.equal(
+        channelOptions[0].permissionOverwrites.some(overwrite => overwrite.id === 'new-member'),
+        true
+    );
+    assert.equal(sentMessages.length, 1);
+    assert.equal(database.getPendingWhitelistByUser('guild-a', 'new-member').channel_id, privateChannel.id);
+    await openPrivateWhitelistChannel(member, { user: { id: 'bot-id' } }, database.getWhitelistConfig('guild-a'));
+    assert.equal(channelOptions.length, 1);
+
+    database.registerWhitelistReminder('guild-a', 'dm-closed');
+    let fallbackChannelCreated = 0;
+    const dmClosedMember = {
+        id: 'dm-closed',
+        displayName: 'DM Closed',
+        user: {
+            username: 'dm-closed',
+            createDM: async () => {
+                const error = new Error('Cannot send messages to this user');
+                error.code = 50007;
+                throw error;
+            }
+        },
+        toString: () => '<@dm-closed>',
+        guild: {
+            id: 'guild-a',
+            channels: {
+                create: async () => {
+                    fallbackChannelCreated += 1;
+                    return { id: 'dm-closed-private-channel', send: async () => ({}) };
+                }
+            }
+        },
+        roles: { cache: { has: () => false } }
+    };
+    await sendReminder(dmClosedMember, {
+        user: { id: 'bot-id' },
+        channels: { fetch: async () => null }
+    });
+    assert.equal(fallbackChannelCreated, 1);
+    assert.equal(database.getWhitelistReminder('guild-a', 'dm-closed').status, 'blocked');
+    assert.equal(database.getPendingWhitelistByUser('guild-a', 'dm-closed').channel_id, 'dm-closed-private-channel');
 
     const ticketId = database.createTicket('guild-a', 'channel-a', 'user-a', 'Support');
     database.createTicket('guild-b', 'channel-b', 'user-a', 'Support');

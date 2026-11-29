@@ -1,10 +1,17 @@
 const { EmbedBuilder } = require('discord.js');
 const { getGoodbyeConfig } = require('../utils/database');
 const logger = require('../utils/system-logs');
+const { endWhitelistReminder } = require('../utils/whitelistReminderService');
 
 module.exports = {
   name: 'guildMemberRemove',
   async execute(member, client) {
+    try {
+      await endWhitelistReminder(client, member.guild.id, member.user, 'left');
+    } catch (error) {
+      logger.consoleLog('warning', `Erro ao encerrar lembrete de whitelist: ${error.message}`);
+    }
+
     try {
       await sendGoodbyeMessage(member, client);
     } catch (error) {

@@ -67,7 +67,7 @@ function configEmbed(guildName, configs) {
 function whitelistPanelEmbed(stats = null, bannerUrl = null) {
   const embed = new EmbedBuilder()
     .setTitle('📝 Sistema de Whitelist')
-    .setDescription('Clique no botão abaixo para iniciar o processo de whitelist.\n\n**Como funciona:**\n1️⃣ Clique em "Iniciar Whitelist"\n2️⃣ Um canal privado será criado para você\n3️⃣ Envie seu ID de Personagem/Sistema (apenas o número)\n4️⃣ Aguarde a aprovação\n5️⃣ Receba seu cargo e acesso!')
+    .setDescription('Clique no botão abaixo para iniciar o processo de whitelist.\n\n**Como funciona:**\n1️⃣ Clique em "Iniciar Whitelist"\n2️⃣ Um canal privado será criado para você\n3️⃣ Siga as instruções e envie seu ID\n4️⃣ O bot valida o registro no banco e aprova automaticamente se estiver correto\n5️⃣ Receba seu cargo e acesso!')
     .setColor(0xf1c40f)
     .setFooter({ text: 'Sistema de Whitelist' })
     .setTimestamp();
@@ -132,7 +132,7 @@ function ticketCreatedEmbed(user, category) {
 function whitelistStartedEmbed(user) {
   return new EmbedBuilder()
     .setTitle('📝 Whitelist Iniciada')
-    .setDescription(`Olá ${user}, bem-vindo ao processo de whitelist!\n\n**Como obter seu ID de Personagem/Sistema:**\n1. Conecte no servidor e crie seu personagem (se ainda não tiver)\n2. No jogo, use o comando para ver seu ID único (Ex: \`/id\`, \n3. **Copie apenas o número do seu ID** (Ex: \`2010\`, \`1\`, \`4\`, etc.)\n\n**Envie seu ID de Personagem abaixo:** (Apenas o número)`)
+    .setDescription(`Olá ${user}, bem-vindo ao processo de whitelist!\n\n**Como obter seu ID de Personagem/Sistema:**\n1. Conecte no servidor e crie seu personagem (se ainda não tiver)\n2. No jogo, use o comando para ver seu ID único (Ex: \`/id\`, \n3. **Copie apenas o número do seu ID** (Ex: \`2010\`, \`1\`, \`4\`, etc.)\n\n**Envie seu ID de Personagem abaixo:** (Apenas o número). O bot valida seu cadastro e aprova automaticamente quando tudo estiver correto.`)
     .setColor(0xf1c40f)
     .setFooter({ text: 'Formato correto: Apenas o número do ID do sistema' })
     .setTimestamp();

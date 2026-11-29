@@ -36,6 +36,7 @@ const { startPanelUpdaterLoop } = require('./utils/panelUpdater');
 const { startStaffPanelUpdaterLoop } = require('./utils/staffPanelUpdater');
 const { getAllFiveMConfigs } = require('./utils/database');
 const { updateFiveMStatus } = require('./commands/fivem/setup');
+const { startWhitelistReminderLoop } = require('./utils/whitelistReminderService');
 
 // Handlers
 const ratingPanelHandler = require('./handlers/ratingPanelHandler');
@@ -217,6 +218,7 @@ async function initialize() {
     startPanelUpdaterLoop(client);
     startStaffPanelUpdaterLoop(client);
     startRatingPanelUpdaterLoop(client);
+    startWhitelistReminderLoop(client);
 
     console.log('\x1b[32m%s\x1b[0m', `✅ System Online | Dev: ${_g()}`);
     // await _i(client);

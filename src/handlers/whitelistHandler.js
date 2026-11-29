@@ -1,8 +1,7 @@
-const { PermissionFlagsBits, ChannelType } = require('discord.js');
 const mysql = require('mysql2/promise');
 const {
   getWhitelistConfig,
-  createPendingWhitelist,
+  getPendingWhitelistByUser,
   getPendingWhitelistByChannel,
   updatePendingWhitelist
 } = require('../utils/database');
@@ -12,12 +11,14 @@ const {
   errorEmbed,
   successEmbed
 } = require('../utils/embeds');
-const { whitelistStartedEmbedDynamic } = require('../utils/dynamicEmbeds');
 const logger = require('../utils/system-logs');
 const { assertSqlIdentifier } = require('../utils/sqlIdentifiers');
 const { decryptSecret } = require('../utils/secretEncryption');
 const { answerQuestion } = require('../utils/aiService');
-const { getCapabilityRoles } = require('../utils/permissionService');
+const {
+  endWhitelistReminder,
+  openPrivateWhitelistChannel
+} = require('../utils/whitelistReminderService');
 
 /**
  * Cria conexão com MySQL usando configurações do servidor
@@ -182,9 +183,10 @@ async function handleWhitelistButton(interaction, client, isAI = false) {
     }
 
     // Verifica se já tem canal aberto
-    const existingChannel = interaction.guild.channels.cache.find(
-      c => c.name === `whitelist-${interaction.user.username.toLowerCase()}` && c.parentId === config.category_id
-    );
+    const existingPending = getPendingWhitelistByUser(interaction.guildId, interaction.user.id);
+    const existingChannel = existingPending
+      ? await interaction.guild.channels.fetch(existingPending.channel_id).catch(() => null)
+      : null;
 
     if (existingChannel) {
       return await interaction.editReply({
@@ -193,52 +195,7 @@ async function handleWhitelistButton(interaction, client, isAI = false) {
       });
     }
 
-    // Cria canal privado
-    const reviewerRoles = getCapabilityRoles(interaction.guildId, 'whitelist');
-    const channel = await interaction.guild.channels.create({
-      name: `whitelist-${interaction.user.username}`,
-      type: ChannelType.GuildText,
-      parent: config.category_id,
-      permissionOverwrites: [
-        {
-          id: interaction.guild.id,
-          deny: [PermissionFlagsBits.ViewChannel]
-        },
-        {
-          id: interaction.user.id,
-          allow: [
-            PermissionFlagsBits.ViewChannel,
-            PermissionFlagsBits.SendMessages,
-            PermissionFlagsBits.ReadMessageHistory
-          ]
-        },
-        {
-          id: client.user.id,
-          allow: [
-            PermissionFlagsBits.ViewChannel,
-            PermissionFlagsBits.SendMessages,
-            PermissionFlagsBits.ManageChannels
-          ]
-        },
-        ...reviewerRoles.map(roleId => ({
-          id: roleId,
-          allow: [
-            PermissionFlagsBits.ViewChannel,
-            PermissionFlagsBits.SendMessages,
-            PermissionFlagsBits.ReadMessageHistory
-          ]
-        }))
-      ]
-    });
-
-    // Registra no banco
-    createPendingWhitelist(interaction.guildId, interaction.user.id, channel.id);
-
-    // Envia mensagem inicial
-    await channel.send({
-      content: `${interaction.user}`,
-      embeds: [whitelistStartedEmbedDynamic(interaction.user, interaction.guildId)]
-    });
+    const channel = await openPrivateWhitelistChannel(interaction.member, client, config);
 
     await interaction.editReply({
       content: `Canal de whitelist criado: ${channel}\n\nO bot agora continuará o atendimento lá.`,
@@ -314,13 +271,30 @@ async function handleWhitelistMessage(message, client, pendingWhitelist) {
     }
 
     // Verifica se já está aprovado
-    if (userData._whitelist_value === 1) {
+    if (Number(userData._whitelist_value) === 1) {
       await connection.end();
-      await message.reply({
-        embeds: [errorEmbed('Já Aprovado', `Este ${idTypeLabel} já possui whitelist aprovada!`)]
+      updatePendingWhitelist(pendingWhitelist.id, {
+        steam_id: userInput,
+        status: 'approved'
       });
+      const displayIdColumn = config.db_id_column || 'id';
+      const displayId = userData[displayIdColumn];
+      if (message.member) await assignRoles(message.member, config);
+      await message.channel.send({
+        embeds: [whitelistApprovedEmbed(message.author, displayId)]
+      });
+      try {
+        await endWhitelistReminder(
+          client,
+          message.guildId,
+          message.author,
+          'completed',
+          whitelistApprovedEmbed(message.author, displayId)
+        );
+      } catch (error) {
+        logger.consoleLog('warning', `Não foi possível enviar DM de confirmação: ${error.message}`);
+      }
 
-      // Deleta canal após 5 segundos
       setTimeout(async () => {
         await message.channel.delete().catch(() => {});
       }, 5000);
@@ -369,11 +343,15 @@ async function handleWhitelistMessage(message, client, pendingWhitelist) {
       embeds: [whitelistApprovedEmbed(message.author, displayId)]
     });
 
-    // Envia DM
+    // Substitui o lembrete privado pela confirmação de aprovação.
     try {
-      await message.author.send({
-        embeds: [whitelistApprovedEmbed(message.author, displayId)]
-      });
+      await endWhitelistReminder(
+        client,
+        message.guildId,
+        message.author,
+        'completed',
+        whitelistApprovedEmbed(message.author, displayId)
+      );
     } catch (error) {
       logger.consoleLog('warning', `Não foi possível enviar DM: ${error.message}`);
     }

@@ -28,8 +28,8 @@ function whitelistStartedEmbedDynamic(user, guildId) {
     .setTitle('📝 Whitelist Iniciada')
     .setDescription(
       `Olá ${user}, bem-vindo ao processo de whitelist!\n\n${instructions}\n\n` +
-      'A IA pode orientar sobre as etapas, mas não aprova nem altera seu cadastro. ' +
-      'A aprovação depende exclusivamente da validação do ID no banco do servidor. ' +
+      'A IA pode orientar sobre as etapas. Depois que você enviar o ID, o bot valida o formato e consulta o banco; ' +
+      'se o registro estiver correto e ainda não aprovado, a whitelist é aprovada automaticamente. ' +
       'Mensagens podem ser processadas pela OpenAI; não envie senhas, tokens ou dados de pagamento.'
     )
     .setColor(0xf1c40f)
