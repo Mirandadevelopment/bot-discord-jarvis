@@ -19,7 +19,7 @@ jobs:
     continue-on-error: true # exige Dependency Graph ligado; consultivo ate ligar
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/dependency-review-action@v4
+      - uses: actions/dependency-review-action@v5
         with: {fail-on-severity: high}
   npm-audit-root:
     runs-on: ubuntu-latest
