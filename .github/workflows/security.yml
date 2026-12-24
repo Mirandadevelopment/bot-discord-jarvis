@@ -1,0 +1,41 @@
+name: Security
+on:
+  push: {branches: [main]}
+  pull_request:
+  schedule: [{cron: "17 6 * * 1"}]
+permissions: {contents: read}
+concurrency: {group: "security-${{ github.ref }}", cancel-in-progress: true}
+jobs:
+  secret-scan:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with: {fetch-depth: 0}
+      - uses: gitleaks/gitleaks-action@v2
+        env: {GITHUB_TOKEN: "${{ secrets.GITHUB_TOKEN }}"}
+  dependency-review:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    continue-on-error: true # exige Dependency Graph ligado; consultivo ate ligar
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/dependency-review-action@v4
+        with: {fail-on-severity: high}
+  npm-audit-root:
+    runs-on: ubuntu-latest
+    continue-on-error: true # consultivo: nao quebra merge, exige triagem
+    defaults: {run: {working-directory: .}}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: {node-version: 20, cache: npm, cache-dependency-path: ./package-lock.json}
+      - run: npm audit --audit-level=high
+  npm-audit-website:
+    runs-on: ubuntu-latest
+    continue-on-error: true # consultivo: nao quebra merge, exige triagem
+    defaults: {run: {working-directory: website}}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: {node-version: 20, cache: npm, cache-dependency-path: website/package-lock.json}
+      - run: npm audit --audit-level=high
