@@ -40,3 +40,34 @@ temp/
 # Build
 dist/
 build/
+
+# Segredos nunca no Git (Mirandadeveloper)
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.pfx
+id_rsa*
+credentials*.json
+*secret*.json
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+coverage/
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
